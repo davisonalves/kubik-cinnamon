@@ -8,11 +8,18 @@ automatic tiling, and shortcuts:
 |---|---|
 | `Super+Y` | Toggle tiling |
 | `Super+F` | Float or re-tile the focused tiled window |
-| `Super+Alt+Arrow` | Focus a neighboring tiled window |
+| `Super+Ctrl+Arrow` | Focus a neighboring tiled window |
+| `Super+Alt+Arrow` | Resize the nearest split by 5% |
+| `Super+M` | Toggle monocle mode; arrows cycle tiled windows |
 
-This is an early MVP, not feature parity with Kubik for KDE. Mouse-driven
-rearranging, stacks/tabs, resize controls, animations, and a tray settings UI
-are not included. It has not yet been verified in a live Cinnamon session.
+The focus border highlights the active normal window. Split resizing is
+keyboard-driven; drag-to-resize is not implemented. Layout animations can be
+adjusted or disabled in the extension settings.
+
+This is experimental and not feature parity with Kubik for KDE. Mouse-driven
+rearranging, stacks/tabs, a tray settings UI, and other features described in
+the original project are not included. It has not yet been verified in a live
+Cinnamon session.
 
 ## Install
 

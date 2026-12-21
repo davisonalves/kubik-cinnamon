@@ -19,5 +19,13 @@
     "max": 64,
     "step": 1,
     "description": "Gap between neighboring windows"
+  },
+  "animation-duration": {
+    "type": "spinbutton",
+    "default": 160,
+    "min": 0,
+    "max": 800,
+    "step": 20,
+    "description": "Layout animation duration in milliseconds (0 disables animations)"
   }
 }

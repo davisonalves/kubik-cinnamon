@@ -1,6 +1,8 @@
 const ExtensionUtils = imports.misc.extensionUtils;
 const Main = imports.ui.main;
+const GLib = imports.gi.GLib;
 const Meta = imports.gi.Meta;
+const St = imports.gi.St;
 const Settings = imports.ui.settings;
 const Mainloop = imports.mainloop;
 
@@ -20,7 +22,9 @@ class KubikExtension {
         this.locations = new Map();
         this.originalRects = new Map();
         this.floating = new Set();
+        this.animations = new Map();
         this.signals = [];
+        this.focusBorder = null;
         this.tilingActive = false;
         this.ready = false;
     }
@@ -29,6 +33,7 @@ class KubikExtension {
         this.settings = new Settings.ExtensionSettings(this, this.uuid);
         this.outerGap = 4;
         this.innerGap = 4;
+        this.animationDuration = 160;
         this.settings.bind("enabled", "tilingEnabled", () => {
             if (this.ready) {
                 this._setTilingEnabled(this.tilingEnabled);
@@ -36,17 +41,28 @@ class KubikExtension {
         });
         this.settings.bind("outer-gap", "outerGap", () => this._relayout());
         this.settings.bind("inner-gap", "innerGap", () => this._relayout());
+        this.settings.bind("animation-duration", "animationDuration", () => this._relayout());
         this.tilingActive = this.tilingEnabled;
 
         this._addHotkey("kubik-toggle", "Super_L+y", () => this._setTilingEnabled(!this.tilingActive));
         this._addHotkey("kubik-float", "Super_L+f", () => this._toggleFloat());
         for (const direction of DIRECTIONS) {
-            this._addHotkey(`kubik-focus-${direction}`, `Super_L+Alt+${KEY_NAMES[direction]}`, () => this._focus(direction));
+            this._addHotkey(`kubik-focus-${direction}`, `Super_L+Ctrl+${KEY_NAMES[direction]}`, () => this._focus(direction));
+            this._addHotkey(`kubik-resize-${direction}`, `Super_L+Alt+${KEY_NAMES[direction]}`, () => this._resize(direction));
         }
+        this._addHotkey("kubik-monocle", "Super_L+m", () => this._toggleMonocle());
 
         this.signals.push([
             global.display,
             global.display.connect("window-created", (_display, window) => this._watch(window)),
+        ]);
+        this.signals.push([
+            global.display,
+            global.display.connect("notify::focus-window", () => this._updateFocusBorder()),
+        ]);
+        this.signals.push([
+            global.display,
+            global.display.connect("workareas-changed", () => this._relayout()),
         ]);
         this.signals.push([
             global.workspace_manager,
@@ -60,8 +76,15 @@ class KubikExtension {
         for (const window of global.display.get_tab_list(Meta.TabList.NORMAL, null)) {
             this._watch(window);
         }
+        this.focusBorder = new St.Widget({
+            reactive: false,
+            visible: false,
+            style: "background-color: transparent; border: 3px solid #5294e2; border-radius: 2px;",
+        });
+        Main.uiGroup.add_child(this.focusBorder);
         this.ready = true;
         this._rebuild();
+        this._updateFocusBorder();
     }
 
     disable() {
@@ -70,13 +93,21 @@ class KubikExtension {
             object.disconnect(id);
         }
         this.signals = [];
-        for (const name of ["kubik-toggle", "kubik-float", ...DIRECTIONS.map((dir) => `kubik-focus-${dir}`)]) {
+        for (const name of [
+            "kubik-toggle",
+            "kubik-float",
+            "kubik-monocle",
+            ...DIRECTIONS.flatMap((dir) => [`kubik-focus-${dir}`, `kubik-resize-${dir}`]),
+        ]) {
             Main.keybindingManager.removeHotKey(name);
+        }
+        for (const id of this.animations.keys()) {
+            this._cancelAnimation(id);
         }
         for (const [id, window] of this.windows) {
             const rect = this.originalRects.get(id);
             if (rect && !window.minimized) {
-                this._moveResize(window, rect);
+                this._moveResize(window, rect, false);
             }
         }
         for (const [window, id] of this._windowSignals || []) {
@@ -88,6 +119,10 @@ class KubikExtension {
         this.originalRects.clear();
         this.floating.clear();
         this.trees.clear();
+        if (this.focusBorder) {
+            this.focusBorder.destroy();
+            this.focusBorder = null;
+        }
         this.settings = null;
     }
 
@@ -122,6 +157,8 @@ class KubikExtension {
         connect("notify::maximized-horizontally", () => this._stateChanged(window));
         connect("notify::maximized-vertically", () => this._stateChanged(window));
         connect("notify::monitor", () => this._rehome(window));
+        connect("position-changed", () => this._updateFocusBorder());
+        connect("size-changed", () => this._updateFocusBorder());
         Mainloop.timeout_add(100, () => {
             if (this.windows.has(id)) {
                 this._add(window);
@@ -151,6 +188,7 @@ class KubikExtension {
             entry = {
                 tree: new Core.Tree(),
                 monitor: window.get_monitor(),
+                monocle: false,
             };
             this.trees.set(key, entry);
         }
@@ -202,6 +240,7 @@ class KubikExtension {
 
     _forget(id) {
         this._remove(id, false);
+        this._cancelAnimation(id);
         this.windows.delete(id);
         this.originalRects.delete(id);
         this.floating.delete(id);
@@ -220,6 +259,7 @@ class KubikExtension {
         } else {
             this._add(window);
         }
+        this._updateFocusBorder();
     }
 
     _setTilingEnabled(enabled) {
@@ -274,6 +314,19 @@ class KubikExtension {
         if (!entry) {
             return;
         }
+        if (entry.monocle) {
+            const ids = entry.tree.ids().filter((candidateId) => {
+                const candidate = this.windows.get(candidateId);
+                return candidate && !candidate.minimized;
+            });
+            if (ids.length > 1) {
+                const index = ids.indexOf(id);
+                const step = direction === "left" || direction === "up" ? -1 : 1;
+                const target = this.windows.get(ids[(index + step + ids.length) % ids.length]);
+                target.activate(global.get_current_time());
+            }
+            return;
+        }
         const from = this._frameRect(active);
         const candidates = [];
         for (const candidateId of entry.tree.ids()) {
@@ -292,6 +345,63 @@ class KubikExtension {
         }
     }
 
+    _resize(direction) {
+        const window = global.display.get_focus_window();
+        if (!window) {
+            return;
+        }
+        const id = String(window.get_id());
+        const key = this.locations.get(id);
+        const entry = key && this.trees.get(key);
+        if (!entry || entry.monocle) {
+            return;
+        }
+        const horizontal = direction === "left" || direction === "right";
+        const axis = horizontal ? "horizontal" : "vertical";
+        const area = this._area(entry.monitor);
+        const extent = horizontal ? area.width : area.height;
+        const delta = Math.max(1, Math.round(extent * 0.05));
+        const sign = direction === "left" || direction === "up" ? -1 : 1;
+        if (entry.tree.nudge(id, axis, sign * delta, area, this._gaps())) {
+            this._relayoutKey(key);
+        }
+    }
+
+    _toggleMonocle() {
+        const window = global.display.get_focus_window();
+        if (!window) {
+            return;
+        }
+        const id = String(window.get_id());
+        const key = this.locations.get(id);
+        const entry = key && this.trees.get(key);
+        if (!entry) {
+            return;
+        }
+        entry.monocle = !entry.monocle;
+        this._relayoutKey(key);
+    }
+
+    _updateFocusBorder() {
+        if (!this.focusBorder) {
+            return;
+        }
+        const window = global.display.get_focus_window();
+        if (!window
+            || window.get_window_type() !== Meta.WindowType.NORMAL
+            || window.fullscreen
+            || window.get_maximized()
+            || window.minimized) {
+            this.focusBorder.hide();
+            return;
+        }
+        const rect = this._frameRect(window);
+        const border = 3;
+        this.focusBorder.set_position(rect.x - border, rect.y - border);
+        this.focusBorder.set_size(rect.width + border * 2, rect.height + border * 2);
+        this.focusBorder.show();
+    }
+
     _relayout() {
         for (const key of this.trees.keys()) {
             this._relayoutKey(key);
@@ -304,11 +414,20 @@ class KubikExtension {
             return;
         }
         const area = this._area(entry.monitor);
-        const layout = entry.tree.layout(area, this._gaps());
-        for (const [id, rect] of layout) {
-            const window = this.windows.get(id);
-            if (window && !window.minimized && !window.fullscreen) {
-                this._moveResize(window, rect);
+        if (entry.monocle) {
+            for (const id of entry.tree.ids()) {
+                const window = this.windows.get(id);
+                if (window && !window.minimized && !window.fullscreen) {
+                    this._moveResize(window, area);
+                }
+            }
+        } else {
+            const layout = entry.tree.layout(area, this._gaps());
+            for (const [id, rect] of layout) {
+                const window = this.windows.get(id);
+                if (window && !window.minimized && !window.fullscreen) {
+                    this._moveResize(window, rect);
+                }
             }
         }
     }
@@ -327,8 +446,56 @@ class KubikExtension {
         return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     }
 
-    _moveResize(window, rect) {
-        window.move_resize_frame(false, Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height));
+    _moveResize(window, rect, animate = true) {
+        const id = String(window.get_id());
+        this._cancelAnimation(id);
+        const start = this._frameRect(window);
+        const target = {
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+        };
+        if (!animate || this.animationDuration <= 0
+            || (start.x === target.x && start.y === target.y
+                && start.width === target.width && start.height === target.height)) {
+            this._moveResizeFrame(window, target);
+            return;
+        }
+        const startedAt = GLib.get_monotonic_time() / 1000;
+        const duration = this.animationDuration;
+        const source = Mainloop.timeout_add(16, () => {
+            if (!this.windows.has(id) || window.minimized) {
+                this.animations.delete(id);
+                return false;
+            }
+            const progress = Math.min(1, (GLib.get_monotonic_time() / 1000 - startedAt) / duration);
+            const eased = 1 - Math.pow(1 - progress, 3);
+            this._moveResizeFrame(window, {
+                x: Math.round(start.x + (target.x - start.x) * eased),
+                y: Math.round(start.y + (target.y - start.y) * eased),
+                width: Math.round(start.width + (target.width - start.width) * eased),
+                height: Math.round(start.height + (target.height - start.height) * eased),
+            });
+            if (progress >= 1) {
+                this.animations.delete(id);
+                return false;
+            }
+            return true;
+        });
+        this.animations.set(id, source);
+    }
+
+    _moveResizeFrame(window, rect) {
+        window.move_resize_frame(false, rect.x, rect.y, rect.width, rect.height);
+    }
+
+    _cancelAnimation(id) {
+        const source = this.animations.get(id);
+        if (source !== undefined) {
+            Mainloop.source_remove(source);
+            this.animations.delete(id);
+        }
     }
 }
 
