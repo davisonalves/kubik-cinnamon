@@ -1,0 +1,23 @@
+{
+  "enabled": {
+    "type": "switch",
+    "default": true,
+    "description": "Enable automatic tiling"
+  },
+  "outer-gap": {
+    "type": "spinbutton",
+    "default": 4,
+    "min": 0,
+    "max": 64,
+    "step": 1,
+    "description": "Gap between windows and screen edges"
+  },
+  "inner-gap": {
+    "type": "spinbutton",
+    "default": 4,
+    "min": 0,
+    "max": 64,
+    "step": 1,
+    "description": "Gap between neighboring windows"
+  }
+}
