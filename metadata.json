@@ -2,5 +2,6 @@
   "uuid": "kubik@dionatansimioni",
   "name": "Kubik",
   "description": "Automatic BSP window tiling",
-  "version": 1
+  "version": 1,
+  "cinnamon-version": ["6.0", "6.2", "6.4", "6.6"]
 }
